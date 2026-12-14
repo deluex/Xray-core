@@ -440,6 +440,11 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 	routingLink := routing_session.AsRoutingContext(ctx)
 	inTag := routingLink.GetInboundTag()
 	isPickRoute := 0
+
+	// Affinity fast path: for connections to a special gateway destination
+	// whose real target was sniffed out (ob.RouteTarget), reuse the outbound
+	// that served the domain's original connection instead of re-running
+	// rule matching (which would see only the gateway IP).
 	if forcedOutboundTag := session.GetForcedOutboundTagFromContext(ctx); forcedOutboundTag != "" {
 		ctx = session.SetForcedOutboundTagToContext(ctx, "")
 		if h := d.ohm.GetHandler(forcedOutboundTag); h != nil {
@@ -452,6 +457,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 			common.Interrupt(link.Reader)
 			return
 		}
+	} else if h := d.matchAffinity(ctx, ob); h != nil {
+		isPickRoute = 2
+		handler = h
 	} else if d.router != nil {
 		if route, err := d.router.PickRoute(routingLink); err == nil {
 			outTag := route.GetOutboundTag()
@@ -488,6 +496,10 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		return
 	}
 
+	// Record the routing decision for the connection's domain so later
+	// sniffed gateway connections can reuse the same outbound.
+	d.recordAffinity(ctx, ob, handler.Tag())
+
 	ob.Tag = handler.Tag()
 	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
 		if tag := handler.Tag(); tag != "" {
@@ -505,4 +517,96 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 	}
 
 	handler.Dispatch(ctx, link)
+}
+
+// matchAffinity returns the remembered outbound handler for a special
+// gateway connection. Resolution order: the sniffed domain's own record
+// first, then the gateway's last-used outbound (for follow-up requests
+// carrying no sniffable hint). It returns nil for ordinary connections
+// (destination not a gateway) or when nothing is remembered, in which case
+// the caller falls through to normal rule matching.
+func (d *DefaultDispatcher) matchAffinity(ctx context.Context, ob *session.Outbound) outbound.Handler {
+	if d.router == nil {
+		return nil
+	}
+	affinity, ok := d.router.(routing.DomainAffinity)
+	if !ok {
+		return nil
+	}
+	// Only gateway connections participate; the dial target must still be
+	// the special address.
+	if !affinity.MatchSpecialDst(ob.Target) {
+		if ob.RouteTarget.IsValid() && ob.RouteTarget.Address.Family().IsDomain() {
+			errors.LogDebug(ctx, "affinity: sniffed domain [", ob.RouteTarget.Address.Domain(), "] but dst [", ob.Target.String(), "] is not a special gateway")
+		}
+		return nil
+	}
+	// 1) Exact record for the sniffed domain.
+	if ob.RouteTarget.IsValid() && ob.RouteTarget.Address.Family().IsDomain() {
+		domain := ob.RouteTarget.Address.Domain()
+		tag, found := affinity.LookupAffinity(domain)
+		if found {
+			if h := d.ohm.GetHandler(tag); h != nil {
+				errors.LogInfo(ctx, "affinity: reusing outbound [", tag, "] for sniffed domain ", domain)
+				return h
+			}
+			errors.LogInfo(ctx, "affinity: remembered outbound [", tag, "] no longer exists")
+		} else {
+			errors.LogInfo(ctx, "affinity: no record for sniffed domain ", domain)
+		}
+	}
+	// 2) Gateway-level record: last outbound this gateway was served
+	// through, recorded when a sniffed request for it was routed.
+	if tag, found := affinity.LookupGatewayAffinity(ob.Target); found {
+		if h := d.ohm.GetHandler(tag); h != nil {
+			errors.LogInfo(ctx, "affinity: reusing outbound [", tag, "] for gateway ", ob.Target.String(), " (no sniffed domain)")
+			return h
+		}
+		errors.LogInfo(ctx, "affinity: remembered outbound [", tag, "] no longer exists")
+	}
+	errors.LogInfo(ctx, "affinity: no record for gateway ", ob.Target.String(), ", falling back to rules")
+	return nil
+}
+
+// recordAffinity remembers routing decisions. For ordinary traffic it
+// records domain → outbound so later gateway connections for that domain
+// can reuse it. For gateway traffic it only refreshes existing records
+// with the tag affinity itself produced — a rules-derived decision (e.g.
+// the fallback block) must never be memorized, or it would hijack later
+// sessions on the shared gateway.
+func (d *DefaultDispatcher) recordAffinity(ctx context.Context, ob *session.Outbound, outboundTag string) {
+	if d.router == nil {
+		return
+	}
+	affinity, ok := d.router.(routing.DomainAffinity)
+	if !ok {
+		return
+	}
+	if affinity.MatchSpecialDst(ob.Target) {
+		sniffed := ob.RouteTarget.IsValid() && ob.RouteTarget.Address.Family().IsDomain()
+		if sniffed {
+			domain := ob.RouteTarget.Address.Domain()
+			if tag, ok := affinity.LookupAffinity(domain); ok && tag == outboundTag {
+				affinity.RecordAffinity(domain, outboundTag) // refresh TTL
+				affinity.RecordGatewayAffinity(ob.Target, outboundTag)
+				errors.LogDebug(ctx, "affinity: recorded ", domain, " -> ", outboundTag, " and gateway ", ob.Target.String())
+			}
+			return
+		}
+		if tag, ok := affinity.LookupGatewayAffinity(ob.Target); ok && tag == outboundTag {
+			affinity.RecordGatewayAffinity(ob.Target, outboundTag) // refresh TTL
+		}
+		return
+	}
+	domain := ""
+	if ob.RouteTarget.IsValid() && ob.RouteTarget.Address.Family().IsDomain() {
+		domain = ob.RouteTarget.Address.Domain()
+	} else if ob.Target.IsValid() && ob.Target.Address.Family().IsDomain() {
+		domain = ob.Target.Address.Domain()
+	}
+	if domain == "" {
+		return
+	}
+	affinity.RecordAffinity(domain, outboundTag)
+	errors.LogDebug(ctx, "affinity: recorded ", domain, " -> ", outboundTag)
 }

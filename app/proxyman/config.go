@@ -30,5 +30,12 @@ func BuildSniffingRequest(config *SniffingConfig) (session.SniffingRequest, erro
 		}
 		request.ExcludeForIP = excludeForIP
 	}
+	if qb := config.HttpQueryB64; qb != nil {
+		request.HTTPQueryB64 = &session.HTTPQueryB64{
+			Param:   qb.Param,
+			Dst:     qb.Dst,
+			Variant: qb.Variant,
+		}
+	}
 	return request, nil
 }
