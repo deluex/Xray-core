@@ -70,15 +70,6 @@ jobs:
             }
           }
 
-      - name: Download geodat
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force python\pyxrayex\assets | Out-Null
-          foreach ($name in @("geoip", "geosite")) {
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -OutFile "python\pyxrayex\assets\$name.dat"
-            if ((Get-Item "python\pyxrayex\assets\$name.dat").Length -eq 0) { throw "empty $name.dat" }
-          }
-
       - name: Build wheel
         shell: pwsh
         run: |
@@ -104,6 +95,11 @@ jobs:
           Copy-Item $wheel.FullName $bundle
           Copy-Item python\README.md (Join-Path $bundle "README.md")
           Copy-Item LICENSE $bundle
+          foreach ($name in @("geoip", "geosite")) {
+            $target = Join-Path $bundle "$name.dat"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -OutFile $target
+            if ((Get-Item $target).Length -eq 0) { throw "empty $name.dat" }
+          }
           Compress-Archive -Path (Join-Path $bundle "*") -DestinationPath "pyxrayex-windows-64.zip" -Force
           Get-FileHash -Algorithm SHA256 "pyxrayex-windows-64.zip" |
             ForEach-Object { "$($_.Hash)  pyxrayex-windows-64.zip" } |

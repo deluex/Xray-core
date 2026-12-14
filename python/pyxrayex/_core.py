@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import sys
 import threading
 from collections.abc import Mapping
 from pathlib import Path
@@ -103,9 +104,16 @@ def _apply_asset_dir(asset_dir: str | os.PathLike | None) -> None:
         os.environ["xray.location.asset"] = str(Path(asset_dir).expanduser().resolve())
         return
 
-    bundled = Path(__file__).resolve().parent / "assets"
-    if (bundled / "geoip.dat").exists() or (bundled / "geosite.dat").exists():
-        os.environ.setdefault("xray.location.asset", str(bundled))
+    if os.environ.get("xray.location.asset"):
+        return
+
+    # Geodata ships next to the wheel (release zip) rather than inside it.
+    # Look in the working directory and next to the entry script.
+    candidates = [Path.cwd(), Path(sys.argv[0]).resolve().parent]
+    for directory in candidates:
+        if (directory / "geoip.dat").exists() or (directory / "geosite.dat").exists():
+            os.environ["xray.location.asset"] = str(directory)
+            return
 
 
 class Xray:

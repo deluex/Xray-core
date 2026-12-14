@@ -31,9 +31,25 @@ python3 python/build_native.py --target linux-amd64
 
 ## 安装与使用
 
-```bash
+发布包 `pyxrayex-windows-64.zip` 的结构：
+
+```text
+pyxrayex-windows-64.zip
+├── pyxrayex-26.11.9-py3-none-win_amd64.whl
+├── geoip.dat
+├── geosite.dat
+├── README.md
+└── LICENSE
+```
+
+```powershell
+# 解压后安装 wheel
 pip install pyxrayex-26.11.9-py3-none-win_amd64.whl
 ```
+
+`geoip.dat` / `geosite.dat` 不在 wheel 内，作为独立文件方便单独升级。运行时按以下顺序
+查找：显式 `asset_dir` → 环境变量 `xray.location.asset` → 当前工作目录 → Python
+启动脚本所在目录。保持 dat 文件与启动脚本同目录即可零配置使用。
 
 ```python
 from pyxrayex import Xray
@@ -82,8 +98,8 @@ finally:
 | `pyxrayex.is_running()` | 模块级运行状态 |
 
 - 配置支持 `dict`、JSON/JSONC 字符串、`bytes`、`os.PathLike`。
-- `asset_dir` 会写入 `xray.location.asset`；wheel 内自带 `geoip.dat` / `geosite.dat`
-  时默认使用包内资产。
+- `asset_dir` 会写入 `xray.location.asset`。不传时自动在 CWD 和启动脚本目录查找
+  `geoip.dat` / `geosite.dat`；更新 geodata 只需替换这两个文件，无需重装 wheel。
 - 日志由配置的 `log` 块控制，默认输出到宿主进程的 stdout。
 
 ## 已知限制

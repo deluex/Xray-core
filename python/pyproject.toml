@@ -20,4 +20,4 @@ classifiers = [
 packages = ["pyxrayex"]
 
 [tool.setuptools.package-data]
-pyxrayex = ["*.dll", "*.so", "*.dylib", "assets/*"]
+pyxrayex = ["*.dll", "*.so", "*.dylib"]
