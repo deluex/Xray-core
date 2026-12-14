@@ -1,6 +1,7 @@
 name: Custom Wheel Release
 
-# 魔改版发布：仅构建 Windows x64 的 pyxrayex wheel（进程内共享库）。
+# 魔改版发布：构建 Windows x64 的 pyxrayex wheel（进程内共享库），
+# 再把 wheel/README/LICENSE 打包成 pyxrayex-windows-64.zip 发布。
 # 推送 v* tag 触发发布；Actions 页面手动触发时只构建并上传 artifact。
 
 on:
@@ -94,15 +95,34 @@ jobs:
           .\.tmp\venv-wheel\Scripts\python.exe -c "import pyxrayex; print(pyxrayex.version()); assert not pyxrayex.is_running()"
           .\.tmp\venv-wheel\Scripts\python.exe python\tests\test_smoke.py
 
+      - name: Create release zip
+        shell: pwsh
+        run: |
+          $wheel = Get-ChildItem python\dist\*.whl | Select-Object -First 1
+          $bundle = ".tmp\bundle"
+          New-Item -ItemType Directory -Force $bundle | Out-Null
+          Copy-Item $wheel.FullName $bundle
+          Copy-Item python\README.md (Join-Path $bundle "README.md")
+          Copy-Item LICENSE $bundle
+          Compress-Archive -Path (Join-Path $bundle "*") -DestinationPath "pyxrayex-windows-64.zip" -Force
+          Get-FileHash -Algorithm SHA256 "pyxrayex-windows-64.zip" |
+            ForEach-Object { "$($_.Hash)  pyxrayex-windows-64.zip" } |
+            Out-File "pyxrayex-windows-64.zip.dgst" -Encoding ascii
+
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v7
         with:
           name: pyxrayex-windows-x64
-          path: python/dist/*.whl
+          path: |
+            python/dist/*.whl
+            pyxrayex-windows-64.zip
+            pyxrayex-windows-64.zip.dgst
 
-      - name: Attach wheel to release
+      - name: Attach zip to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: python/dist/*.whl
+          files: |
+            pyxrayex-windows-64.zip
+            pyxrayex-windows-64.zip.dgst
           generate_release_notes: true
