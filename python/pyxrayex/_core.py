@@ -1,0 +1,187 @@
+"""ctypes bindings for the bundled Xray-core shared library."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import threading
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Union
+
+ConfigInput = Union[str, bytes, Mapping[str, Any], os.PathLike]
+
+_LIBRARY_NAMES = ("xray.dll", "libxray.dll", "libxray.so", "libxray.dylib")
+
+
+class XrayError(RuntimeError):
+    """Raised when the embedded Xray-core reports an error."""
+
+
+class XrayAlreadyRunning(XrayError):
+    """Raised when start() is called while another instance is running."""
+
+
+_lib = None
+_lib_lock = threading.Lock()
+_state_lock = threading.RLock()
+
+
+def _library_path() -> Path:
+    override = os.environ.get("PYXRAYEX_LIBRARY")
+    if override:
+        path = Path(override).expanduser().resolve()
+        if not path.exists():
+            raise XrayError(f"PYXRAYEX_LIBRARY does not exist: {path}")
+        return path
+
+    native_dir = Path(__file__).resolve().parent
+    for name in _LIBRARY_NAMES:
+        candidate = native_dir / name
+        if candidate.exists():
+            return candidate
+    raise XrayError(
+        "bundled Xray shared library not found in "
+        f"{native_dir}; rebuild the wheel or set PYXRAYEX_LIBRARY"
+    )
+
+
+def _load_library():
+    global _lib
+    with _lib_lock:
+        if _lib is not None:
+            return _lib
+
+        path = _library_path()
+        if os.name == "nt":
+            # Make sibling runtime DLLs (if any) resolvable.
+            add_dll_directory = getattr(os, "add_dll_directory", None)
+            if add_dll_directory is not None:
+                add_dll_directory(str(path.parent))
+
+        lib = ctypes.CDLL(str(path))
+        lib.XrayStartJSON.argtypes = [ctypes.c_char_p]
+        lib.XrayStartJSON.restype = ctypes.c_void_p
+        lib.XrayStop.argtypes = []
+        lib.XrayStop.restype = ctypes.c_void_p
+        lib.XrayIsRunning.argtypes = []
+        lib.XrayIsRunning.restype = ctypes.c_int
+        lib.XrayVersion.argtypes = []
+        lib.XrayVersion.restype = ctypes.c_void_p
+        lib.XrayFreeString.argtypes = [ctypes.c_void_p]
+        lib.XrayFreeString.restype = None
+        _lib = lib
+        return _lib
+
+
+def _take_error(pointer: int | None) -> str | None:
+    if not pointer:
+        return None
+    try:
+        return ctypes.string_at(pointer).decode("utf-8", "replace")
+    finally:
+        _load_library().XrayFreeString(pointer)
+
+
+def _config_text(config: ConfigInput) -> str:
+    if isinstance(config, Mapping):
+        return json.dumps(config, ensure_ascii=False)
+    if isinstance(config, bytes):
+        return config.decode("utf-8")
+    if isinstance(config, str):
+        return config
+    if isinstance(config, os.PathLike):
+        return Path(config).read_text(encoding="utf-8")
+    raise TypeError(
+        "config must be a mapping, JSON/JSONC string, bytes, or path-like object"
+    )
+
+
+def _apply_asset_dir(asset_dir: str | os.PathLike | None) -> None:
+    if asset_dir is not None:
+        os.environ["xray.location.asset"] = str(Path(asset_dir).expanduser().resolve())
+        return
+
+    bundled = Path(__file__).resolve().parent / "assets"
+    if (bundled / "geoip.dat").exists() or (bundled / "geosite.dat").exists():
+        os.environ.setdefault("xray.location.asset", str(bundled))
+
+
+class Xray:
+    """An embedded Xray-core instance.
+
+    Only one instance may run inside a process at a time. Stop the current
+    instance before starting another one.
+    """
+
+    def __init__(
+        self,
+        config: ConfigInput,
+        *,
+        asset_dir: str | os.PathLike | None = None,
+    ) -> None:
+        self._config = _config_text(config)
+        self._asset_dir = asset_dir
+        self._running = False
+
+    def start(self) -> "Xray":
+        with _state_lock:
+            lib = _load_library()
+            if self._running or lib.XrayIsRunning():
+                raise XrayAlreadyRunning("an Xray instance is already running")
+
+            _apply_asset_dir(self._asset_dir)
+            error = _take_error(lib.XrayStartJSON(self._config.encode("utf-8")))
+            if error:
+                raise XrayError(error)
+            self._running = True
+            return self
+
+    def stop(self) -> None:
+        with _state_lock:
+            lib = _load_library()
+            if not self._running:
+                if lib.XrayIsRunning():
+                    raise XrayError(
+                        "another Xray instance is running; stop it through its owner"
+                    )
+                return
+            try:
+                error = _take_error(lib.XrayStop())
+            finally:
+                self._running = False
+            if error:
+                raise XrayError(error)
+
+    @property
+    def is_running(self) -> bool:
+        with _state_lock:
+            return bool(_load_library().XrayIsRunning())
+
+    def __enter__(self) -> "Xray":
+        return self.start()
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.stop()
+
+
+def version() -> str:
+    """Return the embedded Xray-core version statement."""
+    with _state_lock:
+        return _take_error(_load_library().XrayVersion()) or ""
+
+
+def is_running() -> bool:
+    """Return whether an Xray instance is running in this process."""
+    with _state_lock:
+        return bool(_load_library().XrayIsRunning())
+
+
+def start(
+    config: ConfigInput,
+    *,
+    asset_dir: str | os.PathLike | None = None,
+) -> Xray:
+    """Create and start an embedded Xray instance."""
+    return Xray(config, asset_dir=asset_dir).start()

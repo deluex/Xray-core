@@ -1,0 +1,209 @@
+name: Custom Build and Release
+
+# 魔改版构建：windows-amd64 / linux-amd64 / linux-arm64 可执行文件，
+# 外加 Windows x64 的 pyxrayex wheel（进程内共享库）。
+# 推送 v* tag 触发，或 Actions 页面手动触发。
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            friendly_name: windows-64
+          - goos: linux
+            goarch: amd64
+            friendly_name: linux-64
+          - goos: linux
+            goarch: arm64
+            friendly_name: linux-arm64-v8a
+      fail-fast: false
+
+    runs-on: ubuntu-latest
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: 0
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v6
+
+      - name: Show workflow information
+        run: |
+          echo "GOOS: $GOOS, GOARCH: $GOARCH, RELEASE_NAME: ${{ matrix.friendly_name }}"
+          echo "ASSET_NAME=${{ matrix.friendly_name }}" >> $GITHUB_ENV
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Get project dependencies
+        run: go mod download
+
+      - name: Build Xray
+        run: |
+          mkdir -p build_assets
+          COMMID=$(git describe --always --dirty)
+          if [[ ${GOOS} == 'windows' ]]; then
+            echo 'Building Xray for Windows...'
+            go build -o build_assets/xray.exe -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=${COMMID} -s -w -buildid=" -v ./main
+          else
+            echo 'Building Xray...'
+            go build -o build_assets/xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=${COMMID} -s -w -buildid=" -v ./main
+          fi
+
+      - name: Download geodat
+        run: |
+          mkdir -p resources
+          LIST=('geoip' 'geosite')
+          for FILE_NAME in "${LIST[@]}"
+          do
+            echo "Downloading ${FILE_NAME}.dat..."
+            curl -sL --retry 5 -o "build_assets/${FILE_NAME}.dat" "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/${FILE_NAME}.dat"
+            [ -s "build_assets/${FILE_NAME}.dat" ] || { echo "Failed to download ${FILE_NAME}.dat"; exit 1; }
+          done
+
+      - name: Add Windows helpers
+        if: matrix.goos == 'windows'
+        run: |
+          echo 'CreateObject("Wscript.Shell").Run "xray.exe -config config.json",0' > build_assets/xray_no_window.vbs
+          echo 'Start-Process -FilePath ".\xray.exe" -ArgumentList "-config .\config.json" -WindowStyle Hidden' > build_assets/xray_no_window.ps1
+
+      - name: Copy README.md & LICENSE
+        run: |
+          cp ${GITHUB_WORKSPACE}/README.md ./build_assets/README.md
+          cp ${GITHUB_WORKSPACE}/LICENSE ./build_assets/LICENSE
+
+      - name: Create ZIP archive
+        shell: bash
+        run: |
+          pushd build_assets || exit 1
+          touch -mt $(date +%Y01010000) *
+          zip -9vr ../Xray-${{ env.ASSET_NAME }}.zip .
+          popd || exit 1
+          FILE=./Xray-${{ env.ASSET_NAME }}.zip
+          DGST=$FILE.dgst
+          for METHOD in {"md5","sha1","sha256","sha512"}
+          do
+            openssl dgst -$METHOD $FILE | sed 's/([^)]*)//g' >>$DGST
+          done
+
+      - name: Create release and upload binaries
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ./Xray-${{ env.ASSET_NAME }}.zip
+            ./Xray-${{ env.ASSET_NAME }}.zip.dgst
+          generate_release_notes: true
+
+      - name: Upload files to Artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Xray-${{ env.ASSET_NAME }}
+          path: |
+            ./build_assets/*
+
+  python-wheel:
+    # Windows x64 wheel that runs Xray-core in-process through a bundled DLL.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up MinGW
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: true
+          install: mingw-w64-x86_64-gcc
+
+      - name: Build native library
+        shell: pwsh
+        env:
+          CGO_ENABLED: "1"
+          CC: C:\msys64\mingw64\bin\gcc.exe
+        run: |
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          python python/build_native.py --target windows-amd64
+
+      - name: Check DLL dependencies
+        shell: pwsh
+        run: |
+          $system = '^(api-ms-|ext-ms-|KERNEL32|USER32|ADVAPI32|WS2_32|SHELL32|ole32|OLEAUT32|CRYPT32|bcrypt|ncrypt|ntdll|msvcrt|ucrtbase|RPCRT4|GDI32|IPHLPAPI|DNSAPI|SECUR32|WINHTTP|WININET|PSAPI|dbghelp|VERSION|SETUPAPI|COMDLG32|SHLWAPI|USERENV|POWRPROF|WLDAP32|Normaliz|WINMM|DEVOBJ|CFGMGR32|netapi32|MPR|WTSAPI32)'
+          $deps = & "C:\msys64\mingw64\bin\objdump.exe" -p python\pyxrayex\xray.dll |
+            Select-String "DLL Name" |
+            ForEach-Object { ($_.Line -split "DLL Name:")[1].Trim() }
+          foreach ($dep in $deps) {
+            if ($dep -match $system) { continue }
+            $src = Join-Path "C:\msys64\mingw64\bin" $dep
+            if (Test-Path $src) {
+              Copy-Item $src python\pyxrayex\ -Force
+              Write-Host "bundled runtime dependency: $dep"
+            } else {
+              Write-Warning "non-system dependency not found in MinGW: $dep"
+            }
+          }
+
+      - name: Download geodat
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force python\pyxrayex\assets | Out-Null
+          foreach ($name in @("geoip", "geosite")) {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$name.dat" -OutFile "python\pyxrayex\assets\$name.dat"
+            if ((Get-Item "python\pyxrayex\assets\$name.dat").Length -eq 0) { throw "empty $name.dat" }
+          }
+
+      - name: Build wheel
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade build
+          python -m build --wheel python
+
+      - name: Verify wheel
+        shell: pwsh
+        run: |
+          $wheel = Get-ChildItem python\dist\*.whl | Select-Object -First 1
+          if ($wheel.Name -notlike "*-py3-none-win_amd64.whl") { throw "unexpected wheel tag: $($wheel.Name)" }
+          python -m venv .tmp\venv-wheel
+          .\.tmp\venv-wheel\Scripts\python.exe -m pip install --force-reinstall $wheel.FullName
+          .\.tmp\venv-wheel\Scripts\python.exe -c "import pyxrayex; print(pyxrayex.version()); assert not pyxrayex.is_running()"
+          .\.tmp\venv-wheel\Scripts\python.exe python\tests\test_smoke.py
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pyxrayex-windows-x64
+          path: python/dist/*.whl
+
+      - name: Attach wheel to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: python/dist/*.whl
+          generate_release_notes: false

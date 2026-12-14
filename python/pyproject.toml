@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyxrayex"
+version = "26.11.9"
+description = "Run Xray-core inside the Python process through a bundled shared library"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MPL-2.0" }
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Internet :: Proxy Servers",
+]
+
+[tool.setuptools]
+packages = ["pyxrayex"]
+
+[tool.setuptools.package-data]
+pyxrayex = ["*.dll", "*.so", "*.dylib", "assets/*"]

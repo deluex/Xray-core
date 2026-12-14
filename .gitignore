@@ -59,6 +59,16 @@ coverage.*
 # Node modules (in case of frontend assets)
 node_modules/
 
+# Python build artifacts
+python/dist/
+python/build/
+*.egg-info/
+__pycache__/
+*.pyc
+
+# Temporary workspace
+.tmp/
+
 # System files
 Thumbs.db
 ehthumbs.db
