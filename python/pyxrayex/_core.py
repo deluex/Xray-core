@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import signal
 import sys
 import threading
 from collections.abc import Mapping
@@ -91,7 +92,13 @@ def _config_text(config: ConfigInput) -> str:
     if isinstance(config, bytes):
         return config.decode("utf-8")
     if isinstance(config, str):
-        return config
+        stripped = config.lstrip()
+        if stripped.startswith(("{", "[", "//", "/*")):
+            return config
+        path = Path(config).expanduser()
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+        raise FileNotFoundError(f"config file not found: {path}")
     if isinstance(config, os.PathLike):
         return Path(config).read_text(encoding="utf-8")
     raise TypeError(
@@ -190,6 +197,40 @@ def start(
     config: ConfigInput,
     *,
     asset_dir: str | os.PathLike | None = None,
+    block: bool = True,
 ) -> Xray:
-    """Create and start an embedded Xray instance."""
-    return Xray(config, asset_dir=asset_dir).start()
+    """Start Xray like `xray run -c config.json`.
+
+    By default this blocks until Ctrl+C / SIGTERM, then stops cleanly.
+    Pass block=False to return immediately with the running Xray object.
+    """
+    print(version(), flush=True)
+    xray = Xray(config, asset_dir=asset_dir).start()
+    if not block:
+        return xray
+
+    stopped = threading.Event()
+
+    def handle_signal(signum, _frame) -> None:
+        stopped.set()
+
+    previous = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous[sig] = signal.signal(sig, handle_signal)
+        except (ValueError, OSError):
+            pass
+
+    try:
+        while not stopped.wait(1.0):
+            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+        xray.stop()
+    return xray
