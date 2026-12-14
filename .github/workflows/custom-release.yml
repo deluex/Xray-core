@@ -94,6 +94,7 @@ jobs:
           New-Item -ItemType Directory -Force $bundle | Out-Null
           Copy-Item $wheel.FullName $bundle
           Copy-Item python\README.md (Join-Path $bundle "README.md")
+          Copy-Item python\examples\run_xray.py (Join-Path $bundle "run_xray.py")
           Copy-Item LICENSE $bundle
           foreach ($name in @("geoip", "geosite")) {
             $target = Join-Path $bundle "$name.dat"

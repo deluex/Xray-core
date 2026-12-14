@@ -51,6 +51,17 @@ pip install pyxrayex-26.11.9-py3-none-win_amd64.whl
 查找：显式 `asset_dir` → 环境变量 `xray.location.asset` → 当前工作目录 → Python
 启动脚本所在目录。保持 dat 文件与启动脚本同目录即可零配置使用。
 
+## 常驻启动脚本
+
+仓库提供 `examples/run_xray.py`（发布 zip 中也会带上）：
+
+```powershell
+python run_xray.py config.json
+python run_xray.py config.json --asset-dir D:\xray-data
+```
+
+脚本会启动内核、打印版本、保持进程常驻，并在 Ctrl+C / SIGTERM 时调用 `xray.stop()`。
+
 ```python
 from pyxrayex import Xray
 
