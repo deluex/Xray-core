@@ -54,7 +54,7 @@ def find_go() -> str:
 def git_describe() -> str:
     try:
         return subprocess.check_output(
-            ["git", "describe", "--always", "--dirty"],
+            ["git", "describe", "--tags", "--always", "--dirty"],
             cwd=ROOT,
             text=True,
             stderr=subprocess.DEVNULL,
@@ -89,10 +89,7 @@ def main() -> int:
         env["CC"] = "x86_64-w64-mingw32-gcc"
 
     build_tag = git_describe()
-    ldflags = (
-        "-X github.com/xtls/xray-core/python/cshared.buildTag="
-        f"{build_tag} -s -w"
-    )
+    ldflags = f"-X main.buildTag={build_tag} -s -w"
     cmd = [
         find_go(),
         "build",

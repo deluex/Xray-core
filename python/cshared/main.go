@@ -22,7 +22,7 @@ import (
 )
 
 // buildTag is injected at build time with
-// -X github.com/xtls/xray-core/python/cshared.buildTag=<git describe>.
+// -X main.buildTag=<git describe>.
 var buildTag = "dev"
 
 var (

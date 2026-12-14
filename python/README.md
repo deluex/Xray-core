@@ -7,7 +7,7 @@ pip install pyxrayex-26.11.9-py3-none-win_amd64.whl
 ```python
 import pyxrayex
 
-pyxrayex.start()  # 读取 sys.argv，例如 python run_xray.py -c config.json
+pyxrayex.start()  # 读取 sys.argv，例如 -c config.json
 ```
 
 也可以直接：
