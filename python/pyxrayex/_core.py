@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import json
 import os
@@ -193,17 +194,44 @@ def is_running() -> bool:
         return bool(_load_library().XrayIsRunning())
 
 
+def _config_from_argv(argv: list[str] | None = None) -> ConfigInput:
+    parser = argparse.ArgumentParser(
+        prog=Path(sys.argv[0]).name or "xray",
+        description="Run Xray-core inside this Python process.",
+    )
+    parser.add_argument(
+        "config_pos",
+        nargs="?",
+        default=None,
+        help="config file (JSON/JSONC)",
+    )
+    parser.add_argument(
+        "-c",
+        "-config",
+        "--config",
+        dest="config",
+        default=None,
+        help="config file (JSON/JSONC)",
+    )
+    args, _ = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+    return args.config or args.config_pos or "config.json"
+
+
 def start(
-    config: ConfigInput,
+    config: ConfigInput | None = None,
     *,
     asset_dir: str | os.PathLike | None = None,
     block: bool = True,
 ) -> Xray:
-    """Start Xray like `xray run -c config.json`.
+    """Start Xray like `xray -c config.json`.
 
+    When config is None, the config path comes from sys.argv
+    (-c/--config or a positional argument, default config.json).
     By default this blocks until Ctrl+C / SIGTERM, then stops cleanly.
     Pass block=False to return immediately with the running Xray object.
     """
+    if config is None:
+        config = _config_from_argv()
     print(version(), flush=True)
     xray = Xray(config, asset_dir=asset_dir).start()
     if not block:
